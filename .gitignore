@@ -1,0 +1,8 @@
+/engine
+/engine.exe
+*.o
+__pycache__/
+/report.html
+/report.json
+/referee-local.mjs
+/referee-local-windows-x64.exe
