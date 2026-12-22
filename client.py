@@ -41,7 +41,7 @@ def choose_move(engine, turn):
     if len(rows) != 6 or any(not re.fullmatch(r"[.pnbrqkPNBRQK]{5}", row) for row in rows):
         raise ValueError("Expected six Minichess rows of five squares")
     board = "".join(rows)
-    reserve_ms = max(800, min(1250, turn.get("time_limit_ms", 5000) // 4))
+    reserve_ms = max(450, min(1250, turn.get("time_limit_ms", 5000) // 3))
     budget_ms = max(0, turn["time_left_ms"] - reserve_ms)
     engine.stdin.write(f"go {board} {turn['you']} {turn['ply']} {budget_ms}\n")
     engine.stdin.flush()

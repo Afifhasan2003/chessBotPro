@@ -1,5 +1,8 @@
 #include "eval.hpp"
+#include "board.hpp"
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 namespace {
 // White's view, ranks 6 down to 1. Black uses the reflected rank.
@@ -67,4 +70,93 @@ int evaluate(const Board& b) {
         score += piece > 0 ? value : -value;
     }
     return score * b.side_to_move;
+}
+
+namespace {
+int see_piece_value(int piece) {
+    constexpr int VALUES[] = {0, 100, 320, 300, 500, 900, 20000};
+    return VALUES[std::abs(piece)];
+}
+
+int find_least_valuable_attacker(const std::int8_t sq[NUM_SQUARES], int target, Side by) {
+    const int row = target / BOARD_COLS, col = target % BOARD_COLS;
+    const int target_promo_row = by == WHITE ? 0 : BOARD_ROWS - 1;
+    // Check in ascending order of piece value: Pawn, Bishop, Knight, Rook, Queen, King.
+    // Note: Bishop (300) < Knight (320) in MATERIAL[].
+    for (int dc : {-1, 1}) {
+        const int r = row + by, c = col + dc;
+        if (inside(r, c) && sq[square(r, c)] == by * PAWN) return square(r, c);
+    }
+    (void)target_promo_row;
+    int best_sq = -1;
+    int best_val = 30000;
+    for (Offset step : KNIGHT_STEPS) {
+        const int r = row + step.row, c = col + step.col;
+        if (inside(r, c) && sq[square(r, c)] == by * KNIGHT) {
+            if (MATERIAL[KNIGHT] < best_val) {
+                best_val = MATERIAL[KNIGHT];
+                best_sq = square(r, c);
+            }
+        }
+    }
+    for (int d = 0; d < 8; ++d) {
+        const Offset step = DIRECTIONS[d];
+        int r = row + step.row, c = col + step.col;
+        for (int dist = 1; inside(r, c); ++dist, r += step.row, c += step.col) {
+            const int s = square(r, c);
+            const int p = by * sq[s];
+            if (!p) continue;
+            const bool valid = (p == QUEEN) || (p == (d < 4 ? ROOK : BISHOP)) || (dist == 1 && p == KING);
+            if (valid) {
+                const int val = see_piece_value(p);
+                if (val < best_val) {
+                    best_val = val;
+                    best_sq = s;
+                }
+            }
+            break;
+        }
+    }
+    return best_sq;
+}
+}
+
+int see(const Board& b, Move m) {
+    std::int8_t local[NUM_SQUARES];
+    std::memcpy(local, b.sq, sizeof(local));
+
+    const int from = m.from(), to = m.to();
+    const int promo_gain = m.is_promotion() ? (MATERIAL[QUEEN] - MATERIAL[PAWN]) : 0;
+    int gain[32];
+    int d = 0;
+    gain[0] = see_piece_value(local[to]) + promo_gain;
+    const std::int8_t moved = m.is_promotion()
+        ? static_cast<std::int8_t>(b.side_to_move * QUEEN)
+        : local[from];
+    local[from] = EMPTY;
+    local[to] = moved;
+
+    Side stm = opposite(b.side_to_move);
+    while (++d < 32) {
+        const int atk_sq = find_least_valuable_attacker(local, to, stm);
+        if (atk_sq < 0) break;
+        const int captured_val = see_piece_value(local[to]);
+        const bool was_king = std::abs(local[to]) == KING;
+        const int atk_piece = local[atk_sq];
+        const bool promotes = std::abs(atk_piece) == PAWN &&
+            (to / BOARD_COLS) == (stm == WHITE ? 0 : BOARD_ROWS - 1);
+        gain[d] = captured_val - gain[d - 1] + (promotes ? (MATERIAL[QUEEN] - MATERIAL[PAWN]) : 0);
+        if (was_king) {
+            ++d;
+            break;
+        }
+        local[atk_sq] = EMPTY;
+        local[to] = promotes ? static_cast<std::int8_t>(stm * QUEEN) : static_cast<std::int8_t>(atk_piece);
+        stm = opposite(stm);
+    }
+
+    while (--d > 0) {
+        gain[d - 1] = -std::max(-gain[d - 1], gain[d]);
+    }
+    return gain[0];
 }

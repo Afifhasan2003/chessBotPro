@@ -1,6 +1,55 @@
 #include "board.hpp"
 #include <cstdlib>
 
+namespace {
+std::uint64_t splitmix64(std::uint64_t& state) {
+    std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+struct ZobristTables {
+    std::uint64_t piece[13][NUM_SQUARES]{};
+    std::uint64_t side = 0;
+
+    ZobristTables() {
+        std::uint64_t seed = 0x51A7C0FFEE123456ULL;
+        for (int p = 0; p < 13; ++p) {
+            if (p == 6) continue;
+            for (int sq = 0; sq < NUM_SQUARES; ++sq) {
+                piece[p][sq] = splitmix64(seed);
+            }
+        }
+        side = splitmix64(seed);
+    }
+};
+
+const ZobristTables& zobrist() {
+    static const ZobristTables tables;
+    return tables;
+}
+}
+
+std::uint64_t compute_hash(const Board& b) {
+    const auto& z = zobrist();
+    std::uint64_t h = 0;
+    for (int i = 0; i < NUM_SQUARES; ++i) {
+        if (b.sq[i]) h ^= z.piece[b.sq[i] + 6][i];
+    }
+    if (b.side_to_move == BLACK) h ^= z.side;
+    return h;
+}
+
+std::uint64_t compute_pawn_hash(const Board& b) {
+    const auto& z = zobrist();
+    std::uint64_t h = 0;
+    for (int i = 0; i < NUM_SQUARES; ++i) {
+        if (std::abs(b.sq[i]) == PAWN) h ^= z.piece[b.sq[i] + 6][i];
+    }
+    return h;
+}
+
 Board board_from_string(const std::string& position, Side side, int ply) {
     if (position.size() != NUM_SQUARES || ply < 0)
         throw std::invalid_argument("Invalid board size or ply");
@@ -24,16 +73,34 @@ Board board_from_string(const std::string& position, Side side, int ply) {
     }
     if (b.white_king_sq < 0 || b.black_king_sq < 0)
         throw std::invalid_argument("Missing king");
+    b.hash = compute_hash(b);
+    b.pawn_hash = compute_pawn_hash(b);
     return b;
 }
 
 Undo make_move(Board& b, Move m) {
-    const Undo undo{b.sq[m.from()], b.sq[m.to()]};
-    b.sq[m.from()] = EMPTY;
-    b.sq[m.to()] = m.is_promotion() ? b.side_to_move * QUEEN : undo.moved;
-    if (undo.moved == KING) b.white_king_sq = m.to();
-    if (undo.moved == -KING) b.black_king_sq = m.to();
-    if (undo.captured) --b.piece_count;
+    const auto& z = zobrist();
+    const int from = m.from(), to = m.to();
+    const Undo undo{b.sq[from], b.sq[to], b.hash, b.pawn_hash};
+    const std::int8_t placed = m.is_promotion()
+        ? static_cast<std::int8_t>(b.side_to_move * QUEEN)
+        : undo.moved;
+
+    b.hash ^= z.piece[undo.moved + 6][from];
+    if (std::abs(undo.moved) == PAWN) b.pawn_hash ^= z.piece[undo.moved + 6][from];
+    if (undo.captured) {
+        b.hash ^= z.piece[undo.captured + 6][to];
+        if (std::abs(undo.captured) == PAWN) b.pawn_hash ^= z.piece[undo.captured + 6][to];
+        --b.piece_count;
+    }
+    b.hash ^= z.piece[placed + 6][to];
+    if (std::abs(placed) == PAWN) b.pawn_hash ^= z.piece[placed + 6][to];
+    b.hash ^= z.side;
+
+    b.sq[from] = EMPTY;
+    b.sq[to] = placed;
+    if (undo.moved == KING) b.white_king_sq = to;
+    if (undo.moved == -KING) b.black_king_sq = to;
     b.side_to_move = opposite(b.side_to_move);
     ++b.ply;
     return undo;
@@ -47,6 +114,8 @@ void unmake_move(Board& b, Move m, Undo undo) {
     if (undo.captured) ++b.piece_count;
     b.side_to_move = opposite(b.side_to_move);
     --b.ply;
+    b.hash = undo.hash;
+    b.pawn_hash = undo.pawn_hash;
 }
 
 bool is_square_attacked(const Board& b, int target, Side by) {

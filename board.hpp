@@ -20,6 +20,8 @@ inline bool inside(int row, int col) {
 inline int square(int row, int col) { return row * BOARD_COLS + col; }
 
 Board board_from_string(const std::string& position, Side side = WHITE, int ply = 0);
+std::uint64_t compute_hash(const Board& b);
+std::uint64_t compute_pawn_hash(const Board& b);
 Undo make_move(Board& b, Move m);
 void unmake_move(Board& b, Move m, Undo undo);
 bool is_square_attacked(const Board& b, int target, Side by);

@@ -1,11 +1,12 @@
 #include "movegen.hpp"
+#include <cstdlib>
 #include <iostream>
 
 namespace {
-// The visitor returns true to stop early, e.g. for a terminal test at a leaf.
-template<class Visitor>
-bool visit_legal_moves(Board& b, Visitor visit) {
+template<bool CapturesAndPromosOnly, class Visitor>
+bool visit_pseudo_legal_moves(const Board& b, Visitor visit) {
     const Side us = b.side_to_move;
+    const int promo_row = us == WHITE ? 0 : BOARD_ROWS - 1;
     for (int from = 0; from < NUM_SQUARES; ++from) {
         const int piece = us * b.sq[from];
         if (piece <= 0) continue;
@@ -14,12 +15,12 @@ bool visit_legal_moves(Board& b, Visitor visit) {
             const int to = square(r, c);
             const int target = us * b.sq[to];
             if (target > 0 || target == -KING) return false;
-            const bool promote = piece == PAWN && r == (us == WHITE ? 0 : BOARD_ROWS - 1);
-            const Move m(from, to, target != EMPTY, promote);
-            const Undo undo = make_move(b, m);
-            const bool legal = !in_check(b, us);
-            unmake_move(b, m, undo);
-            return legal && visit(m);
+            const bool capture = target != EMPTY;
+            const bool promote = piece == PAWN && r == promo_row;
+            if constexpr (CapturesAndPromosOnly) {
+                if (!capture && !promote) return false;
+            }
+            return visit(Move(from, to, capture, promote));
         };
 
         if (piece == PAWN) {
@@ -54,13 +55,84 @@ bool visit_legal_moves(Board& b, Visitor visit) {
 }
 }
 
-void generate_legal_moves(Board& b, MoveList& list) {
+void generate_pseudo_legal_moves(const Board& b, MoveList& list) {
     list.count = 0;
-    visit_legal_moves(b, [&](Move m) { list.add(m); return false; });
+    visit_pseudo_legal_moves<false>(b, [&](Move m) { list.add(m); return false; });
+}
+
+void generate_captures_and_promotions(const Board& b, MoveList& list) {
+    list.count = 0;
+    visit_pseudo_legal_moves<true>(b, [&](Move m) { list.add(m); return false; });
+}
+
+bool is_pseudo_legal(const Board& b, Move m) {
+    if (!m.bits || (m.bits & ~0x0FFFU)) return false;
+    const int from = m.from(), to = m.to();
+    if (from >= NUM_SQUARES || to >= NUM_SQUARES || from == to) return false;
+    const Side us = b.side_to_move;
+    const int piece = us * b.sq[from];
+    if (piece <= 0 || piece > KING) return false;
+    const int target = us * b.sq[to];
+    if (target > 0 || target == -KING) return false;
+    const bool capture = target != EMPTY;
+    if (m.is_capture() != capture) return false;
+
+    const int fr = from / BOARD_COLS, fc = from % BOARD_COLS;
+    const int tr = to / BOARD_COLS, tc = to % BOARD_COLS;
+    const int dr = tr - fr, dc = tc - fc;
+    const int adr = std::abs(dr), adc = std::abs(dc);
+
+    if (piece == PAWN) {
+        if (dr != -us) return false;
+        const int promo_row = us == WHITE ? 0 : BOARD_ROWS - 1;
+        if (m.is_promotion() != (tr == promo_row)) return false;
+        if (dc == 0) return !capture;
+        if (adc == 1) return capture;
+        return false;
+    }
+    if (m.is_promotion()) return false;
+    if (piece == KNIGHT) return (adr == 2 && adc == 1) || (adr == 1 && adc == 2);
+    if (piece == KING) return adr <= 1 && adc <= 1;
+
+    const bool ortho = dr == 0 || dc == 0;
+    const bool diag = adr == adc;
+    if (piece == ROOK && !ortho) return false;
+    if (piece == BISHOP && !diag) return false;
+    if (piece == QUEEN && !ortho && !diag) return false;
+
+    const int sdr = (dr > 0) - (dr < 0);
+    const int sdc = (dc > 0) - (dc < 0);
+    int r = fr + sdr, c = fc + sdc;
+    while (r != tr || c != tc) {
+        if (b.sq[square(r, c)] != EMPTY) return false;
+        r += sdr;
+        c += sdc;
+    }
+    return true;
+}
+
+void generate_legal_moves(Board& b, MoveList& list) {
+    MoveList pseudo;
+    generate_pseudo_legal_moves(b, pseudo);
+    list.count = 0;
+    const Side us = b.side_to_move;
+    for (int i = 0; i < pseudo.count; ++i) {
+        const Move m = pseudo.moves[i];
+        const Undo undo = make_move(b, m);
+        const bool legal = !in_check(b, us);
+        unmake_move(b, m, undo);
+        if (legal) list.add(m);
+    }
 }
 
 bool has_legal_move(Board& b) {
-    return visit_legal_moves(b, [](Move) { return true; });
+    const Side us = b.side_to_move;
+    return visit_pseudo_legal_moves<false>(b, [&](Move m) {
+        const Undo undo = make_move(b, m);
+        const bool legal = !in_check(b, us);
+        unmake_move(b, m, undo);
+        return legal;
+    });
 }
 
 namespace {

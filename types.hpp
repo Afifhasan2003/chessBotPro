@@ -4,7 +4,8 @@
 #include <stdexcept>
 
 constexpr int BOARD_ROWS = 6, BOARD_COLS = 5, NUM_SQUARES = 30;
-constexpr int MAX_MOVES = 128, INF = 1000000, MATE_SCORE = 100000;
+constexpr int MAX_MOVES = 128, MAX_PLY = 128, INF = 1000000, MATE_SCORE = 100000;
+constexpr int MATE_THRESHOLD = MATE_SCORE - 1000;
 constexpr int DRAW_PLY = 80;
 
 enum Side { WHITE = 1, BLACK = -1 };
@@ -43,10 +44,13 @@ struct Board {
     int piece_count = 0;
     Side side_to_move = WHITE;
     int ply = 0;
+    std::uint64_t hash = 0;
+    std::uint64_t pawn_hash = 0;
 };
 
 struct Undo {
     std::int8_t moved, captured;
+    std::uint64_t hash, pawn_hash;
 };
 
 struct SearchResult {
