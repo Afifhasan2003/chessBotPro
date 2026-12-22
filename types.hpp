@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 constexpr int BOARD_ROWS = 6, BOARD_COLS = 5, NUM_SQUARES = 30;
-constexpr int MAX_MOVES = 64, INF = 1000000, MATE_SCORE = 100000;
+constexpr int MAX_MOVES = 128, INF = 1000000, MATE_SCORE = 100000;
 constexpr int DRAW_PLY = 80;
 
 enum Side { WHITE = 1, BLACK = -1 };
