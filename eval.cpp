@@ -80,14 +80,12 @@ int see_piece_value(int piece) {
 
 int find_least_valuable_attacker(const std::int8_t sq[NUM_SQUARES], int target, Side by) {
     const int row = target / BOARD_COLS, col = target % BOARD_COLS;
-    const int target_promo_row = by == WHITE ? 0 : BOARD_ROWS - 1;
     // Check in ascending order of piece value: Pawn, Bishop, Knight, Rook, Queen, King.
     // Note: Bishop (300) < Knight (320) in MATERIAL[].
     for (int dc : {-1, 1}) {
         const int r = row + by, c = col + dc;
         if (inside(r, c) && sq[square(r, c)] == by * PAWN) return square(r, c);
     }
-    (void)target_promo_row;
     int best_sq = -1;
     int best_val = 30000;
     for (Offset step : KNIGHT_STEPS) {
@@ -150,6 +148,8 @@ int see(const Board& b, Move m) {
             ++d;
             break;
         }
+        // If even winning the piece uncontested cannot beat standing pat, stop early (exact).
+        if (gain[d] <= -gain[d - 1]) break;
         local[atk_sq] = EMPTY;
         local[to] = promotes ? static_cast<std::int8_t>(stm * QUEEN) : static_cast<std::int8_t>(atk_piece);
         stm = opposite(stm);

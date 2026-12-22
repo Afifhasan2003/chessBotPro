@@ -6,3 +6,8 @@ __pycache__/
 /report.json
 /referee-local.mjs
 /referee-local-windows-x64.exe
+/scratch/*
+!/scratch/arena.py
+!/scratch/tactics_suite.py
+!/scratch/variants.ini
+!/scratch/engine_phase1.exe

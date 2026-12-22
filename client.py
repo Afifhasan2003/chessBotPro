@@ -73,6 +73,19 @@ def play(session, url, engine):
             response = request(session, "POST", url + "/move", pending)
             if response.status_code == 409:
                 continue
+            if response.status_code in (400, 422):
+                try:
+                    err = response.json().get("error", {})
+                    detail = f"{err.get('code', '')}: {err.get('message', '')}".strip(": ")
+                except ValueError:
+                    detail = response.text.strip()
+                print(
+                    f"Move rejected ({response.status_code}): {detail or 'unknown error'}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                pending = None
+                continue
             response.raise_for_status()
             result = response.json()
             if result.get("result") is not None:

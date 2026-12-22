@@ -24,6 +24,11 @@ struct TTEntry {
 };
 static_assert(sizeof(TTEntry) == 16, "TTEntry must be 16 bytes");
 
+struct TTBucket {
+    TTEntry slots[2]; // [0] = depth-preferred, [1] = always-replace
+};
+static_assert(sizeof(TTBucket) == 32, "TTBucket must be 32 bytes");
+
 class Searcher {
 public:
     Searcher();
@@ -31,8 +36,8 @@ public:
     void clear_tt();
 
 private:
-    static constexpr std::size_t TT_SIZE = 1ULL << 21; // 2,097,152 entries = 32 MB
-    static constexpr std::size_t TT_MASK = TT_SIZE - 1;
+    static constexpr std::size_t TT_BUCKETS = 1ULL << 20; // 1,048,576 buckets * 32 B = 32 MB
+    static constexpr std::size_t TT_MASK = TT_BUCKETS - 1;
 
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline;
@@ -40,7 +45,7 @@ private:
     int completed_depth = 0;
     bool stopped = false;
 
-    std::vector<TTEntry> tt;
+    std::vector<TTBucket> tt;
     std::uint8_t tt_age = 0;
 
     Move pv[MAX_PLY + 1][MAX_PLY + 1]{};
@@ -50,8 +55,12 @@ private:
     Move killers[MAX_PLY][2]{};
     int history[2][NUM_SQUARES][NUM_SQUARES]{};
     int cont_history[13][NUM_SQUARES][13][NUM_SQUARES]{};
+    int cap_history[13][NUM_SQUARES][7]{};
 
     bool check_time();
+    TTEntry* probe_tt(std::uint64_t key);
+    void store_tt(std::uint64_t key, int ply, int depth, int distance,
+                  int score, Bound bound, Move best_move);
     int qsearch(Board& b, int alpha, int beta, int distance);
     int negamax(Board& b, int depth, int alpha, int beta, int distance,
                 int extensions, Move prev_move, int prev_piece, bool follow_pv);

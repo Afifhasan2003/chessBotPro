@@ -39,24 +39,27 @@ void update_history(int& entry, int delta) {
     entry += clamped - entry * std::abs(clamped) / MAX_HISTORY;
 }
 
-int score_move(const Board& b, Move m, Move tt_move, Move pv_move,
+int score_move(const Board& b, Move m, Move pv_move,
                const Move killers[2], int prev_piece, int prev_to,
                const int history[2][NUM_SQUARES][NUM_SQUARES],
-               const int cont_history[13][NUM_SQUARES][13][NUM_SQUARES]) {
-    if (m == tt_move) return 2000000;
+               const int cont_history[13][NUM_SQUARES][13][NUM_SQUARES],
+               const int cap_history[13][NUM_SQUARES][7]) {
     if (m == pv_move) return 1900000;
     if (m.is_promotion()) {
         const int victim = m.is_capture() ? MATERIAL[std::abs(b.sq[m.to()])] : 0;
         return 1500000 + victim;
     }
     if (m.is_capture()) {
-        const int victim = MATERIAL[std::abs(b.sq[m.to()])];
-        const int attacker = std::abs(b.sq[m.from()]);
+        const int victim_type = std::abs(b.sq[m.to()]);
+        const int victim = MATERIAL[victim_type];
+        const int moved = b.sq[m.from()];
+        const int attacker = std::abs(moved);
         const int see_score = see(b, m);
+        const int ch = cap_history[moved + 6][m.to()][victim_type];
         if (see_score >= 0) {
-            return 1000000 + 100 * victim - (attacker == KING ? 1000 : MATERIAL[attacker]);
+            return 1000000 + 100 * victim - (attacker == KING ? 1000 : MATERIAL[attacker]) + ch / 8;
         }
-        return -100000 + see_score;
+        return -100000 + see_score + ch / 8;
     }
     if (m == killers[0]) return 900000;
     if (m == killers[1]) return 850000;
@@ -69,14 +72,19 @@ int score_move(const Board& b, Move m, Move tt_move, Move pv_move,
     return h;
 }
 
-int score_qmove(const Board& b, Move m) {
+int score_qmove(const Board& b, Move m, Move tt_move,
+                const int cap_history[13][NUM_SQUARES][7]) {
+    if (m == tt_move) return 2000000;
     if (m.is_promotion()) {
         const int victim = m.is_capture() ? MATERIAL[std::abs(b.sq[m.to()])] : 0;
         return 1500000 + victim;
     }
-    const int victim = MATERIAL[std::abs(b.sq[m.to()])];
-    const int attacker = std::abs(b.sq[m.from()]);
-    return 1000000 + 100 * victim - (attacker == KING ? 1000 : MATERIAL[attacker]);
+    const int victim_type = std::abs(b.sq[m.to()]);
+    const int victim = MATERIAL[victim_type];
+    const int moved = b.sq[m.from()];
+    const int attacker = std::abs(moved);
+    const int ch = cap_history[moved + 6][m.to()][victim_type];
+    return 1000000 + 100 * victim - (attacker == KING ? 1000 : MATERIAL[attacker]) + ch / 8;
 }
 
 void pick_best(MoveList& list, int scores[MAX_MOVES], int start) {
@@ -95,20 +103,71 @@ void pick_best(MoveList& list, int scores[MAX_MOVES], int start) {
 }
 }
 
-Searcher::Searcher() : tt(TT_SIZE) {}
+Searcher::Searcher() : tt(TT_BUCKETS) {}
 
 void Searcher::clear_tt() {
-    std::fill(tt.begin(), tt.end(), TTEntry{});
+    std::fill(tt.begin(), tt.end(), TTBucket{});
     tt_age = 0;
 }
 
 bool Searcher::check_time() {
-    if (completed_depth >= 1 && ((++nodes & 1023) == 0) && Clock::now() >= deadline) {
+    ++nodes;
+    if (completed_depth >= 1 && ((nodes & 1023) == 0) && Clock::now() >= deadline) {
         stopped = true;
         return true;
     }
-    if (completed_depth == 0) ++nodes;
     return false;
+}
+
+TTEntry* Searcher::probe_tt(std::uint64_t key) {
+    TTBucket& bucket = tt[key & TT_MASK];
+    if (bucket.slots[0].key == key) return &bucket.slots[0];
+    if (bucket.slots[1].key == key) return &bucket.slots[1];
+    return nullptr;
+}
+
+void Searcher::store_tt(std::uint64_t key, int ply, int depth, int distance,
+                        int score, Bound bound, Move best_move) {
+    const int tt_score = score_to_tt(score, distance);
+    const bool mate = is_mate_score(tt_score);
+    const bool store_bound = mate
+        ? tt_mate_safe_for_ply(tt_score, ply)
+        : (ply + depth < DRAW_PLY);
+
+    TTBucket& bucket = tt[key & TT_MASK];
+    // Slot 0 is depth-preferred; Slot 1 is always-replace.
+    TTEntry& s0 = bucket.slots[0];
+    TTEntry& s1 = bucket.slots[1];
+
+    if (store_bound) {
+        const bool replace_s0 = (s0.key == key) || (s0.age() != tt_age) || (depth >= s0.depth);
+        if (replace_s0) {
+            if (s0.key != key && s0.bound() != BOUND_NONE) s1 = s0;
+            s0.key = key;
+            s0.score = tt_score;
+            s0.best_move = best_move;
+            s0.depth = static_cast<std::int8_t>(depth);
+            s0.flags = static_cast<std::uint8_t>((tt_age << 2) | bound);
+        } else {
+            s1.key = key;
+            s1.score = tt_score;
+            s1.best_move = best_move;
+            s1.depth = static_cast<std::int8_t>(depth);
+            s1.flags = static_cast<std::uint8_t>((tt_age << 2) | bound);
+        }
+    } else if (best_move.bits) {
+        // Preserve move hint without storing a ply-80-tainted score bound.
+        if (s0.key == key && s0.bound() == BOUND_NONE) {
+            s0.best_move = best_move;
+            s0.flags = static_cast<std::uint8_t>((tt_age << 2) | BOUND_NONE);
+        } else if (s1.key != key || s1.bound() == BOUND_NONE) {
+            s1.key = key;
+            s1.score = 0;
+            s1.best_move = best_move;
+            s1.depth = -1;
+            s1.flags = static_cast<std::uint8_t>((tt_age << 2) | BOUND_NONE);
+        }
+    }
 }
 
 int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
@@ -121,6 +180,24 @@ int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
     }
     if (distance >= MAX_PLY - 1) return evaluate(b);
 
+    const int orig_alpha = alpha;
+    const bool q_tt_safe = b.ply + 8 < DRAW_PLY;
+    Move tt_move{};
+    if (TTEntry* tte = probe_tt(b.hash)) {
+        if (is_pseudo_legal(b, tte->best_move)) tt_move = tte->best_move;
+        const Bound bound = tte->bound();
+        if (bound != BOUND_NONE && tte->depth >= 0) {
+            const bool mate = is_mate_score(tte->score);
+            const bool safe = mate ? tt_mate_safe_for_ply(tte->score, b.ply) : q_tt_safe;
+            if (safe) {
+                const int tt_score = score_from_tt(tte->score, distance);
+                if (bound == BOUND_EXACT) return tt_score;
+                if (bound == BOUND_LOWER && tt_score >= beta) return tt_score;
+                if (bound == BOUND_UPPER && tt_score <= alpha) return tt_score;
+            }
+        }
+    }
+
     MoveList list;
     int scores[MAX_MOVES];
     const Side us = b.side_to_move;
@@ -129,10 +206,12 @@ int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
         generate_pseudo_legal_moves(b, list);
         for (int i = 0; i < list.count; ++i) {
             const Move m = list.moves[i];
-            scores[i] = (m.is_capture() || m.is_promotion()) ? score_qmove(b, m) : 0;
+            scores[i] = (m == tt_move || m.is_capture() || m.is_promotion())
+                ? score_qmove(b, m, tt_move, cap_history) : 0;
         }
         int legal_count = 0;
         int best = -INF;
+        Move best_move{};
         for (int i = 0; i < list.count; ++i) {
             pick_best(list, scores, i);
             const Move m = list.moves[i];
@@ -145,11 +224,24 @@ int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
             const int score = -qsearch(b, -beta, -alpha, distance + 1);
             unmake_move(b, m, undo);
             if (stopped) return 0;
-            if (score > best) best = score;
-            if (score >= beta) return beta;
+            if (score > best) {
+                best = score;
+                best_move = m;
+            }
+            if (score >= beta) {
+                if (q_tt_safe || is_mate_score(score)) {
+                    store_tt(b.hash, b.ply, 0, distance, score, BOUND_LOWER, m);
+                }
+                return beta;
+            }
             if (score > alpha) alpha = score;
         }
-        return legal_count == 0 ? -(MATE_SCORE - distance) : best;
+        if (legal_count == 0) return -(MATE_SCORE - distance);
+        const Bound bound = best <= orig_alpha ? BOUND_UPPER : BOUND_EXACT;
+        if (q_tt_safe || is_mate_score(best)) {
+            store_tt(b.hash, b.ply, 0, distance, best, bound, best_move);
+        }
+        return best;
     }
 
     const int stand_pat = evaluate(b);
@@ -158,8 +250,10 @@ int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
 
     generate_captures_and_promotions(b, list);
     for (int i = 0; i < list.count; ++i) {
-        scores[i] = score_qmove(b, list.moves[i]);
+        scores[i] = score_qmove(b, list.moves[i], tt_move, cap_history);
     }
+    int best = stand_pat;
+    Move best_move{};
     for (int i = 0; i < list.count; ++i) {
         pick_best(list, scores, i);
         const Move m = list.moves[i];
@@ -178,8 +272,21 @@ int Searcher::qsearch(Board& b, int alpha, int beta, int distance) {
         const int score = -qsearch(b, -beta, -alpha, distance + 1);
         unmake_move(b, m, undo);
         if (stopped) return 0;
-        if (score >= beta) return beta;
+        if (score > best) {
+            best = score;
+            best_move = m;
+        }
+        if (score >= beta) {
+            if (q_tt_safe || is_mate_score(score)) {
+                store_tt(b.hash, b.ply, 0, distance, score, BOUND_LOWER, m);
+            }
+            return beta;
+        }
         if (score > alpha) alpha = score;
+    }
+    if (q_tt_safe || is_mate_score(best)) {
+        const Bound bound = best <= orig_alpha ? BOUND_UPPER : BOUND_EXACT;
+        store_tt(b.hash, b.ply, 0, distance, best, bound, best_move);
     }
     return alpha;
 }
@@ -207,20 +314,19 @@ int Searcher::negamax(Board& b, int depth, int alpha, int beta, int distance,
 
     const int orig_alpha = alpha;
     const bool is_root = distance == 0;
-    TTEntry& tte = tt[b.hash & TT_MASK];
     Move tt_move{};
-    if (tte.key == b.hash) {
-        if (is_pseudo_legal(b, tte.best_move)) {
-            tt_move = tte.best_move;
+    if (TTEntry* tte = probe_tt(b.hash)) {
+        if (is_pseudo_legal(b, tte->best_move)) {
+            tt_move = tte->best_move;
         }
-        if (!is_root && tte.depth >= depth) {
-            const Bound bound = tte.bound();
-            const bool mate = is_mate_score(tte.score);
+        if (!is_root && tte->depth >= depth) {
+            const Bound bound = tte->bound();
+            const bool mate = is_mate_score(tte->score);
             const bool safe = mate
-                ? tt_mate_safe_for_ply(tte.score, b.ply)
+                ? tt_mate_safe_for_ply(tte->score, b.ply)
                 : (b.ply + depth < DRAW_PLY);
             if (safe && bound != BOUND_NONE) {
-                const int tt_score = score_from_tt(tte.score, distance);
+                const int tt_score = score_from_tt(tte->score, distance);
                 if (bound == BOUND_EXACT) return tt_score;
                 if (bound == BOUND_LOWER && tt_score >= beta) return tt_score;
                 if (bound == BOUND_UPPER && tt_score <= alpha) return tt_score;
@@ -228,41 +334,64 @@ int Searcher::negamax(Board& b, int depth, int alpha, int beta, int distance,
         }
     }
 
-    MoveList list;
-    generate_pseudo_legal_moves(b, list);
-    const Move pv_move = follow_pv ? previous[distance] : Move{};
-    const int prev_to = prev_piece != 0 ? prev_move.to() : 0;
-    int scores[MAX_MOVES];
-    for (int i = 0; i < list.count; ++i) {
-        scores[i] = score_move(b, list.moves[i], tt_move, pv_move,
-                               killers[distance], prev_piece, prev_to,
-                               history, cont_history);
-    }
-
     const Side us = b.side_to_move;
     const int sidx = side_index(us);
+    const Move pv_move = follow_pv ? previous[distance] : Move{};
+    const int prev_to = prev_piece != 0 ? prev_move.to() : 0;
+
     Move quiet_tried[MAX_MOVES];
     int quiet_pieces[MAX_MOVES];
     int quiet_count = 0;
+    Move cap_tried[MAX_MOVES];
+    int cap_moved[MAX_MOVES];
+    int cap_victims[MAX_MOVES];
+    int cap_count = 0;
 
     int legal_count = 0;
     int best = -INF;
     Move best_move{};
+    bool cutoff = false;
 
-    for (int i = 0; i < list.count; ++i) {
-        pick_best(list, scores, i);
-        const Move m = list.moves[i];
+    auto record_cutoff = [&](Move m, int moved_piece, int victim_type) {
+        const int bonus = std::min(depth * depth * 16, 1600);
+        if (!m.is_capture() && !m.is_promotion()) {
+            if (!(killers[distance][0] == m)) {
+                killers[distance][1] = killers[distance][0];
+                killers[distance][0] = m;
+            }
+            update_history(history[sidx][m.from()][m.to()], bonus);
+            if (prev_piece != 0) {
+                update_history(cont_history[prev_piece + 6][prev_to][moved_piece + 6][m.to()], bonus);
+            }
+            for (int q = 0; q < quiet_count; ++q) {
+                const Move qm = quiet_tried[q];
+                const int qp = quiet_pieces[q];
+                update_history(history[sidx][qm.from()][qm.to()], -bonus);
+                if (prev_piece != 0) {
+                    update_history(cont_history[prev_piece + 6][prev_to][qp + 6][qm.to()], -bonus);
+                }
+            }
+        } else if (m.is_capture()) {
+            update_history(cap_history[moved_piece + 6][m.to()][victim_type], bonus);
+            for (int c = 0; c < cap_count; ++c) {
+                update_history(cap_history[cap_moved[c] + 6][cap_tried[c].to()][cap_victims[c]], -bonus);
+            }
+        }
+    };
+
+    auto search_move = [&](Move m) -> bool {
         const int moved_piece = b.sq[m.from()];
+        const int victim_type = m.is_capture() ? std::abs(b.sq[m.to()]) : 0;
         const Undo undo = make_move(b, m);
         if (in_check(b, us)) {
             unmake_move(b, m, undo);
-            continue;
+            return false;
         }
         ++legal_count;
         const int score = -negamax(b, depth - 1, -beta, -alpha, distance + 1,
                                    extensions, m, moved_piece, follow_pv && m == pv_move);
         unmake_move(b, m, undo);
-        if (stopped) return 0;
+        if (stopped) return true;
 
         if (score > best) {
             best = score;
@@ -273,31 +402,51 @@ int Searcher::negamax(Board& b, int depth, int alpha, int beta, int distance,
         }
         if (score > alpha) alpha = score;
         if (alpha >= beta) {
-            if (!m.is_capture() && !m.is_promotion()) {
-                if (!(killers[distance][0] == m)) {
-                    killers[distance][1] = killers[distance][0];
-                    killers[distance][0] = m;
-                }
-                const int bonus = std::min(depth * depth * 16, 1600);
-                update_history(history[sidx][m.from()][m.to()], bonus);
-                if (prev_piece != 0) {
-                    update_history(cont_history[prev_piece + 6][prev_to][moved_piece + 6][m.to()], bonus);
-                }
-                for (int q = 0; q < quiet_count; ++q) {
-                    const Move qm = quiet_tried[q];
-                    const int qp = quiet_pieces[q];
-                    update_history(history[sidx][qm.from()][qm.to()], -bonus);
-                    if (prev_piece != 0) {
-                        update_history(cont_history[prev_piece + 6][prev_to][qp + 6][qm.to()], -bonus);
-                    }
-                }
-            }
-            break;
+            record_cutoff(m, moved_piece, victim_type);
+            cutoff = true;
+            return true;
         }
         if (!m.is_capture() && !m.is_promotion() && quiet_count < MAX_MOVES) {
             quiet_tried[quiet_count] = m;
             quiet_pieces[quiet_count] = moved_piece;
             ++quiet_count;
+        } else if (m.is_capture() && cap_count < MAX_MOVES) {
+            cap_tried[cap_count] = m;
+            cap_moved[cap_count] = moved_piece;
+            cap_victims[cap_count] = victim_type;
+            ++cap_count;
+        }
+        return false;
+    };
+
+    // Staged TT move: try validated TT move BEFORE generating moves or running SEE.
+    if (tt_move.bits) {
+        if (search_move(tt_move)) {
+            if (stopped) return 0;
+        }
+    }
+
+    if (!cutoff) {
+        MoveList list;
+        generate_pseudo_legal_moves(b, list);
+        int scores[MAX_MOVES];
+        for (int i = 0; i < list.count; ++i) {
+            const Move m = list.moves[i];
+            if (m == tt_move) {
+                scores[i] = -INF;
+            } else {
+                scores[i] = score_move(b, m, pv_move, killers[distance], prev_piece, prev_to,
+                                       history, cont_history, cap_history);
+            }
+        }
+        for (int i = 0; i < list.count; ++i) {
+            pick_best(list, scores, i);
+            const Move m = list.moves[i];
+            if (m == tt_move) continue;
+            if (search_move(m)) {
+                if (stopped) return 0;
+                break;
+            }
         }
     }
 
@@ -305,36 +454,11 @@ int Searcher::negamax(Board& b, int depth, int alpha, int beta, int distance,
         return check ? -(MATE_SCORE - distance) : 0;
     }
 
-    // Store to TT with ply-80 GHI protection.
     Bound bound = BOUND_EXACT;
     if (best <= orig_alpha) bound = BOUND_UPPER;
     else if (best >= beta) bound = BOUND_LOWER;
 
-    const int tt_score = score_to_tt(best, distance);
-    const bool mate = is_mate_score(tt_score);
-    const bool store_bound = mate
-        ? tt_mate_safe_for_ply(tt_score, b.ply)
-        : (b.ply + depth < DRAW_PLY);
-
-    const bool replace = (tte.key != b.hash) || (tte.age() != tt_age) ||
-                         (store_bound && depth >= tte.depth);
-    if (replace) {
-        if (store_bound) {
-            tte.key = b.hash;
-            tte.score = tt_score;
-            tte.best_move = best_move;
-            tte.depth = static_cast<std::int8_t>(depth);
-            tte.flags = static_cast<std::uint8_t>((tt_age << 2) | bound);
-        } else if (tte.key != b.hash || tte.bound() == BOUND_NONE) {
-            // Preserve move hint without storing a ply-80-tainted score bound.
-            tte.key = b.hash;
-            tte.score = 0;
-            tte.best_move = best_move;
-            tte.depth = -1;
-            tte.flags = static_cast<std::uint8_t>((tt_age << 2) | BOUND_NONE);
-        }
-    }
-
+    store_tt(b.hash, b.ply, depth, distance, best, bound, best_move);
     return best;
 }
 
@@ -350,6 +474,22 @@ SearchResult Searcher::find_best_move(Board& b, int budget_ms) {
         for (int f = 0; f < NUM_SQUARES; ++f) {
             for (int t = 0; t < NUM_SQUARES; ++t) {
                 history[s][f][t] /= 2;
+            }
+        }
+    }
+    for (int pp = 0; pp < 13; ++pp) {
+        for (int pt = 0; pt < NUM_SQUARES; ++pt) {
+            for (int mp = 0; mp < 13; ++mp) {
+                for (int mt = 0; mt < NUM_SQUARES; ++mt) {
+                    cont_history[pp][pt][mp][mt] /= 2;
+                }
+            }
+        }
+    }
+    for (int mp = 0; mp < 13; ++mp) {
+        for (int mt = 0; mt < NUM_SQUARES; ++mt) {
+            for (int vt = 0; vt < 7; ++vt) {
+                cap_history[mp][mt][vt] /= 2;
             }
         }
     }
