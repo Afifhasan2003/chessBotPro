@@ -87,7 +87,12 @@ int run_phase1_tests() {
     const int see_promo = see(b_promo, Move(square(1, 3), square(0, 4), true, true));
 
     const bool see_ok = (see_pxq == 800) && (see_rxr_eq == 0) && (see_qxp == -800) &&
-                        (see_xray == 500) && (see_promo == 400);
+                        (see_xray == 500) && (see_promo == 400) &&
+                        see_ge(b_pxq, Move(square(2, 2), square(1, 3), true, false), 0) &&
+                        see_ge(b_rxr_eq, Move(square(4, 4), square(0, 4), true, false), 0) &&
+                        !see_ge(b_qxp, Move(square(3, 3), square(2, 3), true, false), 0) &&
+                        see_ge(b_xray, Move(square(3, 4), square(1, 4), true, false), 0) &&
+                        see_ge(b_promo, Move(square(1, 3), square(0, 4), true, true), 0);
     std::cout << (see_ok ? "[PASS]" : "[FAIL]")
               << " SEE tests (PxQ=" << see_pxq << " RxR=" << see_rxr_eq
               << " QxP=" << see_qxp << " xray=" << see_xray

@@ -24,10 +24,10 @@ struct TTEntry {
 };
 static_assert(sizeof(TTEntry) == 16, "TTEntry must be 16 bytes");
 
-struct TTBucket {
-    TTEntry slots[2]; // [0] = depth-preferred, [1] = always-replace
+struct alignas(64) TTBucket {
+    TTEntry slots[4];
 };
-static_assert(sizeof(TTBucket) == 32, "TTBucket must be 32 bytes");
+static_assert(sizeof(TTBucket) == 64, "TTBucket must be 64 bytes");
 
 class Searcher {
 public:
@@ -36,7 +36,7 @@ public:
     void clear_tt();
 
 private:
-    static constexpr std::size_t TT_BUCKETS = 1ULL << 20; // 1,048,576 buckets * 32 B = 32 MB
+    static constexpr std::size_t TT_BUCKETS = 1ULL << 19; // 524,288 buckets * 64 B = 32 MB
     static constexpr std::size_t TT_MASK = TT_BUCKETS - 1;
 
     using Clock = std::chrono::steady_clock;
@@ -44,6 +44,10 @@ private:
     std::uint64_t nodes = 0;
     int completed_depth = 0;
     bool stopped = false;
+
+    bool root_first_done = false;
+    int root_best_score = -INF;
+    Move root_best_move{};
 
     std::vector<TTBucket> tt;
     std::uint8_t tt_age = 0;
@@ -53,8 +57,10 @@ private:
     Move previous[MAX_PLY]{};
 
     Move killers[MAX_PLY][2]{};
+    Move countermoves[NUM_SQUARES][NUM_SQUARES]{};
     int history[2][NUM_SQUARES][NUM_SQUARES]{};
     int cont_history[13][NUM_SQUARES][13][NUM_SQUARES]{};
+    int followup_history[13][NUM_SQUARES][13][NUM_SQUARES]{};
     int cap_history[13][NUM_SQUARES][7]{};
 
     bool check_time();
@@ -63,5 +69,6 @@ private:
                   int score, Bound bound, Move best_move);
     int qsearch(Board& b, int alpha, int beta, int distance);
     int negamax(Board& b, int depth, int alpha, int beta, int distance,
-                int extensions, Move prev_move, int prev_piece, bool follow_pv);
+                int extensions, Move prev_move, int prev_piece,
+                Move prev2_move, int prev2_piece, bool follow_pv);
 };

@@ -160,3 +160,16 @@ int see(const Board& b, Move m) {
     }
     return gain[0];
 }
+
+bool see_ge(const Board& b, Move m, int threshold) {
+    const int from = m.from(), to = m.to();
+    const int promo_gain = m.is_promotion() ? (MATERIAL[QUEEN] - MATERIAL[PAWN]) : 0;
+    int balance = see_piece_value(b.sq[to]) + promo_gain - threshold;
+    if (balance < 0) return false;
+    const int moved_val = m.is_promotion() ? MATERIAL[QUEEN] : see_piece_value(b.sq[from]);
+    balance -= moved_val;
+    // If recapture would land on the opponent's promotion rank, fall back to full see().
+    const int opp_promo_row = b.side_to_move == WHITE ? BOARD_ROWS - 1 : 0;
+    if (balance >= 0 && (to / BOARD_COLS) != opp_promo_row) return true;
+    return see(b, m) >= threshold;
+}
