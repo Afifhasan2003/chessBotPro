@@ -1,3 +1,4 @@
+.env
 /engine
 /engine.exe
 *.o

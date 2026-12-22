@@ -80,8 +80,11 @@ Tested on the local 6×5 arena (exact tournament rules, paired alternating-side 
 | Phase 1 vs. Fairy-SF `200 ms` (1t) | 20 | `7 / 5 / 8` | 47.5% | `-17.4 ± 139.0` | `3.72M` vs `1.57M` |
 | Phase 1.5 vs. Phase 1 (`150 ms`, `c=6`) | 100 | `25 / 54 / 21` | 52.0% | `+13.9 ± 46.5` | `2.61M` vs `2.50M` |
 | **Phase 1.6 vs. Phase 1.5** (`150 ms`, `c=6`) | 100 | **`32 / 46 / 22`** | **55.0%** | **`+34.9 ± 50.4`** | `2.65M` vs `2.43M` |
-| **Phase 1.6 vs. Fairy-SF `200 ms`** (1t, `c=2`) | 20 | **`9 / 4 / 7`** | **55.0%** | **`+34.9 ± 144.8`** | `3.25M` vs `1.28M` |
+| **Phase 1.6 vs. Fairy-SF `200 ms`** (1t, `c=2`) | 20 | `9 / 4 / 7` | 55.0% | `+34.9 ± 144.8` | `3.25M` vs `1.28M` |
+| **Phase 1.6 vs. Fairy-SF `200 ms`** (1t, `c=4`) | 100 | `35 / 24 / 41`* | 47.0% | `-20.9 ± 60.0` | `3.00M` vs `1.19M` |
+| **Phase 1.6 vs. Fairy-SF `1000 ms`** (1t, `c=4`) | 20 | `7 / 5 / 8`† | 47.5% | `-17.4 ± 139.0` | `2.75M` vs `1.08M` |
 
+*\*Includes 2 Fairy-SF internal crashes (98 clean games: `33/24/41`, `45.9%`). †Includes 1 Fairy-SF internal crash (19 clean games: `6/5/8`, `44.7%`, `avg_depth=9.67`).*  
 *A/B experiment notes:* QSearch TT ON (`51.5%`, `+10.4 Elo` vs OFF, kept); Pawn-to-5th-rank extension (`44.0%`, `-41.9 Elo`, `-0.40` plies vs OFF, dropped).
 
 ## Roadmap
