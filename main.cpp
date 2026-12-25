@@ -55,6 +55,117 @@ bool check_zobrist_and_qmovegen(Board& b, int depth, std::uint64_t& visited) {
     return true;
 }
 
+bool check_incremental_eval(Board& b, int depth, std::uint64_t& visited) {
+    ++visited;
+    int mg = 0, eg = 0, phase = 0;
+    compute_eval_state(b, mg, eg, phase);
+    if (b.mg_score != mg || b.eg_score != eg || b.phase != phase) {
+        std::cerr << "FAIL: incremental eval mismatch at depth " << depth
+                  << " got=(" << b.mg_score << "," << b.eg_score << "," << b.phase
+                  << ") expected=(" << mg << "," << eg << "," << phase << ")\n";
+        return false;
+    }
+    if (depth == 0) return true;
+    MoveList legal;
+    generate_legal_moves(b, legal);
+    for (int i = 0; i < legal.count; ++i) {
+        const Move m = legal.moves[i];
+        const Undo undo = make_move(b, m);
+        const bool ok = check_incremental_eval(b, depth - 1, visited);
+        unmake_move(b, m, undo);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string flip_board_180(const std::string& pos) {
+    std::string out(NUM_SQUARES, '.');
+    for (int i = 0; i < NUM_SQUARES; ++i) {
+        const char ch = pos[NUM_SQUARES - 1 - i];
+        if (ch >= 'A' && ch <= 'Z') out[i] = static_cast<char>(ch - 'A' + 'a');
+        else if (ch >= 'a' && ch <= 'z') out[i] = static_cast<char>(ch - 'a' + 'A');
+    }
+    return out;
+}
+
+int run_phase3_tests() {
+    bool ok = true;
+
+    // 1. Incremental Eval Exactness across perft 4.
+    Board start = board_from_string(START_BOARD);
+    std::uint64_t visited = 0;
+    const bool inc_ok = check_incremental_eval(start, 4, visited);
+    std::cout << (inc_ok ? "[PASS]" : "[FAIL]") << " Incremental eval exactness (" << visited << " nodes)\n";
+    ok = ok && inc_ok;
+
+    // 2. Eval Symmetry + START_BOARD == 0.
+    const int start_eval = evaluate(start);
+    bool sym_ok = (start_eval == 0);
+    const char* samples[] = {
+        "k.bnr" "pp.pp" "..p.." "..P.." "PP.PP" "RNBQK",
+        "k..r." ".pp.." "..N.." "..b.." "P.P.." "..Q.K",
+        ".k..." "p.p.." "..R.." ".B..." "..P.." "...K.",
+        "k.q.." "....." ".P..." "..n.." "....P" "....K",
+        "k...r" "pp..p" "..Q.." "....." "PP.PP" "R..K.",
+    };
+    int sym_tested = 1;
+    for (const char* s : samples) {
+        Board ba = board_from_string(s, WHITE, 20);
+        Board bb = board_from_string(flip_board_180(s), BLACK, 20);
+        if (evaluate(ba) != evaluate(bb)) {
+            std::cerr << "FAIL: eval symmetry mismatch on " << s << ": " << evaluate(ba) << " vs " << evaluate(bb) << "\n";
+            sym_ok = false;
+        }
+        ++sym_tested;
+    }
+    // Also test 45 pseudo-random reachable positions from startpos.
+    Board cur = start;
+    std::uint64_t rng = 0x123456789ABCDEFULL;
+    for (int step = 0; step < 45; ++step) {
+        MoveList legal;
+        generate_legal_moves(cur, legal);
+        if (legal.count == 0) {
+            cur = start;
+            generate_legal_moves(cur, legal);
+        }
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        make_move(cur, legal.moves[rng % legal.count]);
+        std::string str(NUM_SQUARES, '.');
+        const std::string syms = ".PNBRQKpnbrqk";
+        for (int sq = 0; sq < NUM_SQUARES; ++sq) {
+            const int p = cur.sq[sq];
+            if (p > 0) str[sq] = syms[p];
+            else if (p < 0) str[sq] = syms[KING - p];
+        }
+        Board flipped = board_from_string(flip_board_180(str), opposite(cur.side_to_move), cur.ply);
+        if (evaluate(cur) != evaluate(flipped)) {
+            std::cerr << "FAIL: random eval symmetry mismatch at step " << step << "\n";
+            sym_ok = false;
+        }
+        ++sym_tested;
+    }
+    std::cout << (sym_ok ? "[PASS]" : "[FAIL]") << " Eval symmetry (" << sym_tested << " positions, startpos=" << start_eval << ")\n";
+    ok = ok && sym_ok;
+
+    // 3. Repetition loop-breaking test: winning position with repeated hash in history.
+    auto searcher = std::make_unique<Searcher>();
+    Board b_win = board_from_string("k...." "....." "..Q.." "....." "....." "....K", WHITE, 30);
+    // Suppose White just played c4d4 and d4c4; put c4->d4->c4 position hash in history.
+    Move m_rep(square(2, 2), square(2, 3), false, false);
+    Board b_next = b_win;
+    make_move(b_next, m_rep);
+    std::vector<std::uint64_t> hist = {b_next.hash, b_win.hash};
+    const auto res_rep = searcher->find_best_move(b_win, 200, hist);
+    const bool rep_ok = !(res_rep.move == m_rep) && res_rep.score > 500;
+    std::cout << (rep_ok ? "[PASS]" : "[FAIL]") << " Repetition loop break (move=" << move_to_uci(res_rep.move)
+              << " score=" << res_rep.score << " avoided=" << move_to_uci(m_rep) << ")\n";
+    ok = ok && rep_ok;
+
+    return ok ? 0 : 1;
+}
+
 int run_phase1_tests() {
     bool ok = true;
 
@@ -134,6 +245,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--test-phase1") {
         return run_phase1_tests();
     }
+    if (argc == 2 && std::string(argv[1]) == "--test-phase3") {
+        return run_phase3_tests();
+    }
     if (argc != 1) {
         int depth;
         std::istringstream argument(argc == 3 ? argv[2] : "");
@@ -162,11 +276,47 @@ int main(int argc, char** argv) {
         int you, ply, budget;
         try {
             if (!(input >> command >> position >> you >> ply >> budget) ||
-                command != "go" || (you != 1 && you != 2) || (input >> extra) ||
+                command != "go" || (you != 1 && you != 2) ||
                 ply < 0 || ply > DRAW_PLY || budget < 0)
                 throw std::invalid_argument("Expected go <board> <1|2> <ply> <budget_ms>");
+
+            std::vector<std::uint64_t> hist_hashes;
+            if (input >> extra) {
+                if (extra != "hist") {
+                    throw std::invalid_argument("Unexpected trailing token in go command");
+                }
+                Board hb = board_from_string(START_BOARD);
+                int hply = 0;
+                std::string tok;
+                while (input >> tok) {
+                    if (tok.size() == NUM_SQUARES) {
+                        Board tb = board_from_string(tok, (hply % 2 == 0) ? WHITE : BLACK, hply);
+                        hist_hashes.push_back(tb.hash);
+                        ++hply;
+                    } else if (tok.size() == 4) {
+                        MoveList legal;
+                        generate_legal_moves(hb, legal);
+                        bool matched = false;
+                        for (int i = 0; i < legal.count; ++i) {
+                            if (move_to_uci(legal.moves[i]) == tok) {
+                                hist_hashes.push_back(hb.hash);
+                                make_move(hb, legal.moves[i]);
+                                ++hply;
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched) {
+                            throw std::invalid_argument("Invalid history move token");
+                        }
+                    } else {
+                        throw std::invalid_argument("Invalid history token");
+                    }
+                }
+            }
+
             Board b = board_from_string(position, you == 1 ? WHITE : BLACK, ply);
-            const auto result = searcher->find_best_move(b, budget);
+            const auto result = searcher->find_best_move(b, budget, hist_hashes);
             std::cout << "bestmove " << move_to_uci(result.move) << " depth " << result.depth
                       << " nodes " << result.nodes << " score " << result.score << std::endl;
         } catch (const std::exception& error) {

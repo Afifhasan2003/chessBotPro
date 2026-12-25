@@ -36,6 +36,22 @@ def request(session, method, url, body=None):
         failures += 1
 
 
+def _format_history_tokens(history):
+    tokens = []
+    for item in history or []:
+        if isinstance(item, dict):
+            if "board" in item:
+                b = item["board"]
+                tok = "".join(b) if isinstance(b, list) else str(b)
+                if len(tok) == 30:
+                    tokens.append(tok)
+            elif "move" in item and isinstance(item["move"], str) and len(item["move"]) == 4:
+                tokens.append(item["move"])
+        elif isinstance(item, str) and len(item) in (4, 30):
+            tokens.append(item)
+    return tokens
+
+
 def choose_move(engine, turn):
     rows = turn["board"]
     if len(rows) != 6 or any(not re.fullmatch(r"[.pnbrqkPNBRQK]{5}", row) for row in rows):
@@ -43,7 +59,11 @@ def choose_move(engine, turn):
     board = "".join(rows)
     reserve_ms = max(450, min(1250, turn.get("time_limit_ms", 5000) // 3))
     budget_ms = max(0, turn["time_left_ms"] - reserve_ms)
-    engine.stdin.write(f"go {board} {turn['you']} {turn['ply']} {budget_ms}\n")
+    hist_tokens = _format_history_tokens(turn.get("history"))
+    cmd = f"go {board} {turn['you']} {turn['ply']} {budget_ms}"
+    if hist_tokens:
+        cmd += " hist " + " ".join(hist_tokens)
+    engine.stdin.write(cmd + "\n")
     engine.stdin.flush()
     line = engine.stdout.readline().strip()
     match = BESTMOVE.fullmatch(line)

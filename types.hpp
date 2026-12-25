@@ -46,11 +46,15 @@ struct Board {
     int ply = 0;
     std::uint64_t hash = 0;
     std::uint64_t pawn_hash = 0;
+    int mg_score = 0;
+    int eg_score = 0;
+    int phase = 0;
 };
 
 struct Undo {
     std::int8_t moved, captured;
     std::uint64_t hash, pawn_hash;
+    int mg_score, eg_score, phase;
 };
 
 struct SearchResult {

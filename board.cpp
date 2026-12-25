@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "eval.hpp"
 #include <cstdlib>
 
 namespace {
@@ -75,26 +76,30 @@ Board board_from_string(const std::string& position, Side side, int ply) {
         throw std::invalid_argument("Missing king");
     b.hash = compute_hash(b);
     b.pawn_hash = compute_pawn_hash(b);
+    compute_eval_state(b, b.mg_score, b.eg_score, b.phase);
     return b;
 }
 
 Undo make_move(Board& b, Move m) {
     const auto& z = zobrist();
     const int from = m.from(), to = m.to();
-    const Undo undo{b.sq[from], b.sq[to], b.hash, b.pawn_hash};
+    const Undo undo{b.sq[from], b.sq[to], b.hash, b.pawn_hash, b.mg_score, b.eg_score, b.phase};
     const std::int8_t placed = m.is_promotion()
         ? static_cast<std::int8_t>(b.side_to_move * QUEEN)
         : undo.moved;
 
     b.hash ^= z.piece[undo.moved + 6][from];
     if (std::abs(undo.moved) == PAWN) b.pawn_hash ^= z.piece[undo.moved + 6][from];
+    update_eval_piece(b, undo.moved, from, -1);
     if (undo.captured) {
         b.hash ^= z.piece[undo.captured + 6][to];
         if (std::abs(undo.captured) == PAWN) b.pawn_hash ^= z.piece[undo.captured + 6][to];
+        update_eval_piece(b, undo.captured, to, -1);
         --b.piece_count;
     }
     b.hash ^= z.piece[placed + 6][to];
     if (std::abs(placed) == PAWN) b.pawn_hash ^= z.piece[placed + 6][to];
+    update_eval_piece(b, placed, to, 1);
     b.hash ^= z.side;
 
     b.sq[from] = EMPTY;
@@ -116,6 +121,9 @@ void unmake_move(Board& b, Move m, Undo undo) {
     --b.ply;
     b.hash = undo.hash;
     b.pawn_hash = undo.pawn_hash;
+    b.mg_score = undo.mg_score;
+    b.eg_score = undo.eg_score;
+    b.phase = undo.phase;
 }
 
 bool is_square_attacked(const Board& b, int target, Side by) {

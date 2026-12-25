@@ -32,12 +32,14 @@ static_assert(sizeof(TTBucket) == 64, "TTBucket must be 64 bytes");
 class Searcher {
 public:
     Searcher();
-    SearchResult find_best_move(Board& b, int budget_ms);
+    SearchResult find_best_move(Board& b, int budget_ms,
+                                const std::vector<std::uint64_t>& history = {});
     void clear_tt();
 
 private:
     static constexpr std::size_t TT_BUCKETS = 1ULL << 19; // 524,288 buckets * 64 B = 32 MB
     static constexpr std::size_t TT_MASK = TT_BUCKETS - 1;
+    static constexpr std::size_t CORR_SIZE = 16384;
 
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline;
@@ -55,6 +57,11 @@ private:
     Move pv[MAX_PLY + 1][MAX_PLY + 1]{};
     int length[MAX_PLY + 1] = {};
     Move previous[MAX_PLY]{};
+    int eval_stack[MAX_PLY]{};
+    std::uint64_t rep_stack[MAX_PLY]{};
+    std::vector<std::uint64_t> game_history;
+    Side root_side = WHITE;
+    int contempt = 0;
 
     Move killers[MAX_PLY][2]{};
     Move countermoves[NUM_SQUARES][NUM_SQUARES]{};
@@ -62,13 +69,17 @@ private:
     int cont_history[13][NUM_SQUARES][13][NUM_SQUARES]{};
     int followup_history[13][NUM_SQUARES][13][NUM_SQUARES]{};
     int cap_history[13][NUM_SQUARES][7]{};
+    int corr_history[2][CORR_SIZE]{};
 
     bool check_time();
+    int draw_score(const Board& b) const;
+    bool is_repetition(std::uint64_t key, int distance) const;
     TTEntry* probe_tt(std::uint64_t key);
     void store_tt(std::uint64_t key, int ply, int depth, int distance,
                   int score, Bound bound, Move best_move);
     int qsearch(Board& b, int alpha, int beta, int distance);
     int negamax(Board& b, int depth, int alpha, int beta, int distance,
                 int extensions, Move prev_move, int prev_piece,
-                Move prev2_move, int prev2_piece, bool follow_pv);
+                Move prev2_move, int prev2_piece, bool follow_pv, bool allow_null,
+                Move excluded_move = Move{});
 };
