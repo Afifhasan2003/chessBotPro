@@ -117,9 +117,32 @@ def play(session, url, engine):
             time.sleep(1)
 
 
+def load_dotenv(path: Path):
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
 def main():
+    load_dotenv(Path(__file__).resolve().with_name(".env"))
     url = os.getenv("REFEREE_URL", "http://localhost:7070/api/v1").rstrip("/")
     token = os.getenv("REFEREE_TOKEN", "local")
+    print(f"Polling referee at {url}", flush=True)
     with requests.Session() as session, subprocess.Popen(
         [str(ENGINE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1
     ) as engine:
